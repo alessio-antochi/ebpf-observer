@@ -1,152 +1,139 @@
 # eBPF Market Data Observer - Report
 
+The observer attaches to a running process and prints, every second, how many syscalls it made and how long they took.
+We used it to compare three workloads, each with three IPC mechanisms: shared memory (`shm`), UNIX sockets (`unix`) and TCP sockets (`net`).
+
 ## Setup
 
 | | |
 |---|---|
-| VM | Ubuntu 26.04.1, kernel 7.0.0-38-generic, 4 vCPUs (AMD Ryzen AI 9 465), 7.3 GiB RAM |
-| Data | `./run.sh <workload> <ipc> <role>` for all 18 combinations, one run each, in `results/` |
-| Charts | `python3 tools/plot_results.py` |
+| CPU | AMD Ryzen AI 9 465, 4 cores given to the VM |
+| RAM | 7.3 GiB |
+| System | Ubuntu 26.04.1, kernel 7.0.0-38-generic |
+| Data | one run for each of the 18 combinations, in `report-results/` |
 
-The two `io-intensive` runs `shm producer` and `unix consumer` were made with the extended observer, which also reports the syscalls by name (see [Better syscall statistics](#bonus-better-syscall-statistics)).
-For the other runs, the syscall names in the text come from a separate `strace -c` run of the same binaries.
+## How the observer works
 
-## Analysis
+* **Duration of a syscall:** at `sys_enter` we save the time, at `sys_exit` we subtract it from the current time. The key is `pid_tgid`, so each thread has its own start time.
+* **Counters:** they are in a per-CPU map, so the CPUs do not have to wait for each other. `main.c` adds up the values of all the CPUs once per second.
+* **Values per second:** the counters in the kernel only grow, so `main.c` prints the difference from the previous second.
+* **Cleanup:** syscalls like `exit()` never return. When a thread ends, we delete its start time, so that the map does not fill up.
 
-Totals over each run, as captured by the observer:
+## Results
+
+Total syscalls of each process, and how long they took:
 
 | Workload | IPC | Role | Syscalls | <10us | <100us | <1ms | <10ms | >=10ms |
 |---|---|---|--:|--:|--:|--:|--:|--:|
-| cpu-intensive | shm | consumer | 8 | 5 | 3 | 0 | 0 | 0 |
+| market-data | shm | consumer | 40* | - | - | - | - | - |
+| market-data | shm | producer | 45* | - | - | - | - | - |
+| market-data | unix | consumer | 139* | - | - | - | - | - |
+| market-data | unix | producer | 149* | - | - | - | - | - |
+| market-data | net | consumer | 139* | - | - | - | - | - |
+| market-data | net | producer | 148* | - | - | - | - | - |
+| cpu-intensive | shm | consumer | 8 | 4 | 4 | 0 | 0 | 0 |
 | cpu-intensive | shm | producer | 7 | 4 | 3 | 0 | 0 | 0 |
-| cpu-intensive | unix | consumer | 15 | 3 | 12 | 0 | 0 | 0 |
-| cpu-intensive | unix | producer | 15 | 2 | 13 | 0 | 0 | 0 |
-| cpu-intensive | net | consumer | 9,976 | 9,922 | 43 | 11 | 0 | 0 |
-| cpu-intensive | net | producer | 9,958 | 9,945 | 13 | 0 | 0 | 0 |
-| io-intensive | shm | consumer | 29,884 | 15,597 | 4,324 | 9,952 | 11 | 0 |
-| io-intensive | shm | producer | 19,858 | 9,988 | 15 | 9,795 | 60 | 0 |
-| io-intensive | unix | consumer | 29,864 | 17,000 | 2,924 | 9,920 | 20 | 0 |
-| io-intensive | unix | producer | 9,815 | 9,736 | 33 | 0 | 0 | 46 |
-| io-intensive | net | consumer | 30,004 | 16,142 | 3,878 | 9,978 | 6 | 0 |
-| io-intensive | net | producer | missed | | | | | |
-| market-data | all | both | missed | | | | | |
+| cpu-intensive | unix | consumer | 15 | 4 | 11 | 0 | 0 | 0 |
+| cpu-intensive | unix | producer | 15 | 2 | 12 | 1 | 0 | 0 |
+| cpu-intensive | net | consumer | 9,979 | 9,945 | 33 | 1 | 0 | 0 |
+| cpu-intensive | net | producer | 9,968 | 9,957 | 11 | 0 | 0 | 0 |
+| io-intensive | shm | consumer | 29,864 | 15,913 | 3,988 | 9,960 | 3 | 0 |
+| io-intensive | shm | producer | 19,808 | 9,936 | 18 | 9,848 | 6 | 0 |
+| io-intensive | unix | consumer | 29,987 | 17,171 | 2,842 | 9,965 | 9 | 0 |
+| io-intensive | unix | producer | 9,814 | 9,744 | 24 | 0 | 0 | 46 |
+| io-intensive | net | consumer | 29,967 | 16,927 | 3,073 | 9,962 | 5 | 0 |
+| io-intensive | net | producer | 10,136* | - | - | - | - | - |
 
-"Missed" means that the process had already finished its work when the observer attached, not that it made no syscalls (see [Limitations](#limitations)).
+\* Counted with `strace -c`. These processes finish before the observer attaches, so it reports 0 for them.
+`strace` starts the program itself, so it also counts the startup (about 40 syscalls), but it does not give a histogram.
 
-![Syscalls by workload and IPC](results/plots/ipc_syscall_comparison.png)
+![Total syscalls](report-results/plots/ipc_syscall_comparison.png)
 
 ### Which IPC mechanism makes the most system calls? Why?
 
-It depends on how the application uses the mechanism, not only on the mechanism:
+It depends on how the program uses it:
 
-* **cpu-intensive: `net`**, with about 10,000 syscalls per process, against 15 for `unix` and 8 for `shm`.
-  The `net` variant calls `send()` / `recv()` once for each of its 10,000 values.
-  The `unix` variant is also a socket, but it passes up to 1024 values to each `writev()` / `readv()`, so 10 calls are enough.
-  Batching matters more here than the type of socket.
-* **io-intensive: `shm`**, with about 5.0 syscalls per message (29,884 + 19,858 for 10,000 messages), against 4.0 for `unix` (29,864 + 9,815).
-  `net` should match `unix`: its consumer made the same calls, and `strace` counted 10,000 `sendto()` in its producer.
-* **market-data: the sockets**, according to `strace`, since the observer missed these runs.
-  For 100 messages, the `unix` and `net` processes made 139-149 syscalls each, of which about 100 were `sendto()` or `recvfrom()`.
-  The `shm` processes made 40-45, all of them outside the message loop: no `futex()` at all.
+* **market-data: the sockets.** They need one `send` and one `recv` for each of the 100 messages. `shm` makes only the startup syscalls.
+* **cpu-intensive: `net`**, with almost 10,000 syscalls, one per value. `unix` is also a socket, but it sends up to 1024 values at once with `writev()`, so it needs only 15.
+* **io-intensive: `shm`**, with 5 syscalls per message, against 4 for the sockets. The extra ones are `futex()` calls, used for waiting.
 
 ### Why does the `shm` variant behave differently from the socket ones?
 
-With sockets, every message is copied into the kernel and out again, so it costs at least one syscall on each side unless messages are batched.
-With shared memory, the data is never passed through the kernel.
-The kernel is needed only for **synchronization**: a `pthread` mutex or condition variable stays in user space until a thread has to sleep or to wake another one, and only then calls `futex()`.
+With sockets, the data goes through the kernel, so sending and receiving are syscalls.
+With shared memory, the data is written directly in memory, and the kernel is needed only when a process has to wait (`futex`):
 
-The three workloads show three different outcomes:
-
-* **market-data/shm: no waiting.** All 100 messages fit in the 100-slot ring, so the producer never blocks. By the time the consumer starts, the data is there.
-* **cpu-intensive/shm: busy waiting.** The consumer never sleeps. When there is no data it locks, checks and unlocks again. It made 8 syscalls in 37 seconds, but kept a CPU busy the whole time. A low syscall count does not mean an efficient program.
-* **io-intensive/shm: constant waiting.** The consumer is slowed down by `fsync()`, so the 100-slot ring fills up and the producer has to sleep for almost every message. This is visible in the producer histogram: 9,795 calls between 100us and 1ms (waiting for a free slot) and 9,988 under 10us (mostly waking the consumer). The per-syscall counters confirm it: 19,765 of its 19,858 calls are `futex()`.
-
-The `unix` producer faces the same slow consumer but has a larger buffer, in the kernel.
-It blocks rarely and for longer: only 46 calls, all over 10ms.
-The `net` producer did not block long enough to be seen at all. All its messages most likely fit in the TCP buffers.
+* In **market-data** nobody waits, because all the messages fit in the buffer.
+* In **cpu-intensive** the consumer checks for data in a loop, without sleeping. It makes only 8 syscalls in over 40 seconds, but it keeps a CPU busy all the time. Few syscalls do not mean an efficient program.
+* In **io-intensive** the consumer is slow, so the buffer is full and the producer sleeps at almost every message. These are the 9,848 calls between 100us and 1ms.
 
 ### How does the histogram change between `cpu-intensive` and `io-intensive`?
 
-![Duration histograms](results/plots/duration_histograms.png)
+![Duration histograms](report-results/plots/duration_histograms.png)
 
-* **cpu-intensive** has almost only fast calls. For the `net` consumer, 99.5% are under 10us: the computation between two `recv()` calls is long enough for the next value to be already in the socket buffer. The time is spent in user space, where this histogram cannot see it.
-* **io-intensive** has two groups in every consumer, whatever the IPC. Two thirds of the calls are under 100us, and one third (about 9,960 of 30,000, one per message) are over 100us. The second group is `fsync()`, which waits for the disk after every message; `strace` counted 10,001 calls.
+* **cpu-intensive:** the calls are short. For the `net` consumer, 99.7% take less than 10us. The time is spent on computation, not in the kernel.
+* **io-intensive:** one third of the consumer's calls take more than 100us. They are `fsync()` calls, one per message, which wait for the disk.
 
-The three io-intensive consumers also run at the same speed, about 7,200 syscalls/s or 2,400 messages/s.
-The disk is the bottleneck, so changing the IPC mechanism would not make this workload faster.
+The three io-intensive consumers run at the same speed, because the disk is the limit, not the IPC mechanism:
 
-![Consumer syscalls over time](results/plots/metrics_over_time.png)
-
-### Limitations
-
-* **Short processes are missed.** `run.sh` attaches the observer after the target has started. `market-data` sends only 100 messages and the `io-intensive/net` producer fills the socket buffers at once, so both finish first. The first calls of the other runs are lost for the same reason.
-* **A syscall already in progress is not measured.** The `cpu-intensive/unix` consumer was blocked in `readv()` when the observer attached. Its wait of several seconds shows up as one `unmatched_exits`, not in the `>=10ms` bucket.
-* **The cpu-intensive variants do different amounts of work.** `shm` processes 50,000 values with 5,000 Collatz runs each, the sockets 10,000 values with 3,000 runs. Their run times must not be compared directly.
-* **`syscall_errors` is not always a failure.** The single error in most runs is consistent with `printf()` checking whether `/dev/null` is a terminal.
-* **One run per combination**, so small differences, such as 29,884 against 29,864, are not significant.
+![Syscalls per second](report-results/plots/metrics_over_time.png)
 
 ## Bonus: better syscall statistics
 
-**What it does.** The observer adds two fields to every JSON line:
+We added two fields to the output of the observer:
 
-* `syscalls`: calls, errors and total time for each syscall, by name;
-* `slowest`: the 5 slowest calls of the interval, each with the user-space stack that made it.
+* **`syscalls`**: number of calls, errors and total time for each type of syscall. The kernel counts them in an array indexed by the syscall number.
+* **`slowest`**: the 5 slowest calls of each second, with their stack trace. The kernel sends every call of at least 100us through a ring buffer, with the stack from `bpf_get_stack()`, and `main.c` keeps the slowest 5.
 
-**How it works:**
-
-* The BPF map `syscalls` is an array indexed by syscall number. `sys_exit` updates it, and user space prints the difference from the previous second.
-* Calls of at least 100us are sent to user space through a ring buffer, with the stack captured by `bpf_get_stack()`. Once per second, `main.c` reads the buffer and keeps the 5 slowest.
-* Stack addresses are printed as `file+0xoffset`, using `/proc/PID/maps`. This file is used only to translate addresses; all the metrics come from eBPF.
-
-**How it was measured.** With `./run.sh io-intensive unix consumer` and `./run.sh io-intensive shm producer`.
-One second of the consumer, with only the first of the 5 slowest calls:
+One second of the io-intensive `unix` consumer (`./run.sh io-intensive unix consumer`), showing only the slowest call:
 
 ```text
-"syscalls": {"write": {"count": 2437, "errors": 0, "total_us": 28607},
-              "recvfrom": {"count": 2421, "errors": 0, "total_us": 4971},
-              "fsync": {"count": 2421, "errors": 0, "total_us": 959442}},
-"slowest": [{"syscall": "fsync", "tid": 82531, "duration_us": 2896,
+"syscalls": {"write":    {"count": 2559, "errors": 0, "total_us": 27757},
+             "recvfrom": {"count": 2543, "errors": 0, "total_us": 5096},
+             "fsync":    {"count": 2543, "errors": 0, "total_us": 960347}}
+"slowest": [{"syscall": "fsync", "tid": 91432, "duration_us": 2161,
              "stack": ["libc.so.6+0xa03e6", "libc.so.6+0x12c462",
-                       "io-unix-consumer+0x2ac9", "libc.so.6+0x2a601", "libc.so.6+0x2a718", "io-unix-consumer+0x1e65"]}, ...]
+                       "io-unix-consumer+0x2ac9", ...]}, ...]
 ```
 
-Totals over the whole runs:
+**What it shows:** the three syscalls are called equally often, but `fsync` takes 97% of the syscall time.
+The stack shows where it comes from: `addr2line -f -e bazel-bin/io-intensive/io-unix-consumer 0x2ac9` prints `main`.
 
-| Process | Syscall | Calls | Total time | Average |
-|---|---|--:|--:|--:|
-| unix consumer | `fsync` | 9,933 | 3.72 s | 375 us |
-| unix consumer | `write` | 9,997 | 0.10 s | 10 us |
-| unix consumer | `recvfrom` | 9,932 | 0.02 s | 2 us |
-| shm producer | `futex` | 19,765 | 3.82 s | 193 us |
-| shm producer | all others | 93 | < 0.001 s | 3 us |
+The chart shows the same thing for all the io-intensive processes measured by the observer:
 
-**What it shows:**
+![Time spent in each type of syscall](report-results/plots/syscall_time.png)
 
-* **The counters are consistent.** Added up by name, the calls give exactly `syscall_count`: 29,864 and 19,858.
-* **The count alone is misleading.** In the consumer, `fsync`, `write` and `recvfrom` are called equally often, but `fsync` takes 97% of the syscall time. The disk is what limits this program, not the socket.
-* **The `shm` producer spends its time waiting.** Almost all of its syscall time is in `futex`, waiting for the consumer to free a slot.
-* **The stacks lead to the code.** `addr2line -f` translates `io-unix-consumer+0x2ac9` to `main`, which calls `fsync()` after every message. All the calls listed in `slowest` during a run have the same stack, so they come from a single place in the code.
+* The **consumers** spend almost all their syscall time in `fsync`, whatever the IPC mechanism.
+* The **producers** spend it waiting for the consumer: in `futex` for `shm`, and in `sendto` for `unix`, when the socket buffer is full.
 
-**Limits.** Calls under 100us never appear in `slowest`. After the process exits, its addresses can no longer be translated, so the last sample shows them as plain numbers. The programs are built without debug information, so `addr2line` gives the function but not the line. Stacks are limited to 8 frames.
+**Limits:** the stack has at most 8 addresses. If the process has already ended, they are printed as plain numbers, because we need `/proc/PID/maps` to translate them.
 
 ## Bonus: plotting script
 
-**What it does.** `tools/plot_results.py` reads the 18 JSON files written by `run.sh` and draws the three charts of the [Analysis](#analysis) section:
+`tools/plot_results.py` reads the files in `results/` and draws the four charts in this report.
 
-| Chart | Shows |
-|---|---|
-| `ipc_syscall_comparison.png` | total syscalls of each process |
-| `duration_histograms.png` | share of the syscalls in each duration bucket |
-| `metrics_over_time.png` | syscalls per second of the consumers |
+## Limitations
 
-**How to run it**, from the project directory:
+* The observer attaches after the process has started, so it misses the first syscalls.
+* A syscall already in progress when it attaches is counted only in `unmatched_exits`. This is why the long wait of the cpu-intensive `unix` consumer is not in its histogram.
+* The cpu-intensive variants do not do the same amount of work (50,000 values for `shm`, 10,000 for the sockets), so their run times cannot be compared.
+
+## How to build and run
+
+Make sure that everything from the Setup section of [README.md](README.md) is installed, plus `strace` and `python3-matplotlib`. Then run:
 
 ```console
-$ sudo apt install python3-matplotlib
-$ python3 tools/plot_results.py
-wrote ipc_syscall_comparison.png
-wrote duration_histograms.png
-wrote metrics_over_time.png
+./run-all.sh
 ```
 
-Runs in which the observer captured nothing are marked "missed", so that they are not read as zero syscalls.
+The script builds the project, asks for the `sudo` password (needed to load eBPF programs), runs the 18 combinations with the observer, counts the short processes with `tools/strace-short.sh` and draws the charts. It takes about 5 minutes.
+
+The output is in `results/*.json`, `results/strace/` and `results/plots/`.
+
+To build only, or to run a single combination:
+
+```console
+bazel build //...
+./run.sh io-intensive unix consumer
+```
+
+The scripts overwrite `results/`. The files used in this report are kept separately, in `report-results/`.

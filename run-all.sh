@@ -1,8 +1,16 @@
 #!/bin/bash
+# Build everything, run all the workloads with the observer and draw the plots.
+# Usage:  ./run-all.sh
+# Output: results/ (overwritten; the files used in REPORT.md are in
+#         report-results/)
 set -euo pipefail
 
 root=$(cd -- "$(dirname -- "$0")" && pwd)
 cd "$root"
+
+bazel build //...
+# run.sh starts the observer in background, so ask for the password here.
+[ "$(id -u)" -eq 0 ] || sudo -v
 
 failed=0
 
@@ -22,5 +30,8 @@ for workload in market-data cpu-intensive io-intensive; do
 		done
 	done
 done
+
+tools/strace-short.sh || failed=1
+python3 tools/plot_results.py || failed=1
 
 exit "$failed"

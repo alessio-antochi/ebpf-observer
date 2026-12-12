@@ -1,0 +1,10 @@
+{"timestamp":1797082585,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082586,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082587,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082588,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082589,"pid":88916,"syscall_count":9,"syscall_errors":0,"unmatched_exits":1,"start_failures":0,"syscall_duration_histogram":[0,9,0,0,0],"syscalls":{"readv":{"count":9,"errors":0,"total_us":128}},"slowest":[]}
+{"timestamp":1797082590,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082591,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082592,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082593,"pid":88916,"syscall_count":0,"syscall_errors":0,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[0,0,0,0,0],"syscalls":{},"slowest":[]}
+{"timestamp":1797082594,"pid":88916,"syscall_count":6,"syscall_errors":1,"unmatched_exits":0,"start_failures":0,"syscall_duration_histogram":[4,2,0,0,0],"syscalls":{"write":{"count":1,"errors":0,"total_us":1},"close":{"count":1,"errors":0,"total_us":32},"fstat":{"count":1,"errors":0,"total_us":9},"brk":{"count":2,"errors":0,"total_us":22},"ioctl":{"count":1,"errors":1,"total_us":2}},"slowest":[]}

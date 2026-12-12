@@ -4,6 +4,7 @@
 Usage: python3 tools/plot_results.py      (from the project directory)
 
 Input:  results/<workload>-<ipc>-<role>.json   (from run.sh)
+        results/strace/*.txt                   (from strace-short.sh)
 Output: results/plots/*.png
 """
 import json
@@ -33,6 +34,13 @@ def total_per_bucket(samples):
     return totals
 
 
+def strace_total(workload, ipc, role):
+    """Read the number of calls from the last line of strace -c."""
+    with open(f"results/strace/{workload}-{ipc}-{role}.txt") as f:
+        last_line = f.readlines()[-1]
+    return int(last_line.split()[3])
+
+
 def save(name):
     plt.tight_layout()
     plt.savefig(f"results/plots/{name}", dpi=150)
@@ -45,16 +53,23 @@ def plot_totals():
     _, axes = plt.subplots(1, 2, figsize=(12, 4.5))
     for ax, role in zip(axes, ROLES):
         for i, ipc in enumerate(IPCS):
-            totals = [sum(total_per_bucket(load(w, ipc, role)))
-                      for w in WORKLOADS]
+            totals = []
+            labels = []
+            for w in WORKLOADS:
+                total = sum(total_per_bucket(load(w, ipc, role)))
+                label = str(total)
+                if total == 0:  # ended before the observer attached
+                    total = strace_total(w, ipc, role)
+                    label = f"{total}*"
+                totals.append(total)
+                labels.append(label)
             # Three bars per workload, next to each other.
             positions = [x + i * 0.27 for x in range(len(WORKLOADS))]
             bars = ax.bar(positions, totals, width=0.25, label=ipc)
-            # 0 means that the observer attached too late, not "no syscalls".
-            ax.bar_label(bars, [t if t > 0 else "missed" for t in totals],
-                         fontsize=8)
-        ax.set_yscale("symlog")  # like a log scale, but it can show 0
-        ax.set_ylim(0, 200000)
+            ax.bar_label(bars, labels, fontsize=8)
+        ax.set_yscale("log")
+        ax.set_ylim(1, 200000)
+        ax.set_xlabel("* counted with strace")
         ax.set_xticks([x + 0.27 for x in range(len(WORKLOADS))], WORKLOADS)
         ax.set_title(f"Total syscalls: {role} (log scale)")
         ax.legend()
@@ -63,15 +78,14 @@ def plot_totals():
 
 def plot_histograms():
     """What share of the syscalls falls in each duration bucket?"""
-    _, axes = plt.subplots(1, 3, figsize=(14, 4.5))
-    for ax, workload in zip(axes, WORKLOADS):
+    _, axes = plt.subplots(1, 2, figsize=(12, 4.5))
+    for ax, workload in zip(axes, ["cpu-intensive", "io-intensive"]):
         for role in ROLES:
             for ipc in IPCS:
                 totals = total_per_bucket(load(workload, ipc, role))
-                name = f"{ipc} {role}"
                 if sum(totals) == 0:
-                    ax.barh(f"{name} (missed)", 0)
-                    continue
+                    continue  # strace -c does not give durations
+                name = f"{ipc} {role}"
                 left = 0  # each bucket starts where the previous one ended
                 for b in range(len(BUCKETS)):
                     percent = 100 * totals[b] / sum(totals)
@@ -83,7 +97,7 @@ def plot_histograms():
         ax.set_title(workload)
     # One colored square per bucket.
     squares = [plt.Rectangle((0, 0), 1, 1, color=c) for c in BLUES]
-    axes[1].legend(squares, BUCKETS, ncols=5, loc="upper center",
+    axes[0].legend(squares, BUCKETS, ncols=5, loc="upper center",
                    bbox_to_anchor=(0.5, -0.15))
     save("duration_histograms.png")
 
@@ -104,7 +118,36 @@ def plot_over_time():
     save("metrics_over_time.png")
 
 
+def plot_syscall_time():
+    """In which syscalls do the io-intensive processes spend their time?"""
+    names = ["fsync", "futex", "sendto", "write", "recvfrom"]
+    _, ax = plt.subplots(figsize=(10, 4))
+    bars = []
+    lefts = []  # where the next piece of each bar starts
+    times = {name: [] for name in names}
+    for role in ROLES:
+        for ipc in IPCS:
+            samples = load("io-intensive", ipc, role)
+            if sum(total_per_bucket(samples)) == 0:
+                continue  # ended before the observer attached
+            bars.append(f"{ipc} {role}")
+            lefts.append(0)
+            for name in names:
+                total_us = sum(s["syscalls"][name]["total_us"]
+                               for s in samples if name in s["syscalls"])
+                times[name].append(total_us / 1000000)
+    for name in names:
+        ax.barh(bars, times[name], left=lefts, label=name)
+        lefts = [left + t for left, t in zip(lefts, times[name])]
+    ax.invert_yaxis()  # first bar at the top
+    ax.set_xlabel("seconds spent in syscalls")
+    ax.set_title("io-intensive: time spent in each type of syscall")
+    ax.legend(ncols=5, loc="upper center", bbox_to_anchor=(0.5, -0.15))
+    save("syscall_time.png")
+
+
 os.makedirs("results/plots", exist_ok=True)
 plot_totals()
 plot_histograms()
 plot_over_time()
+plot_syscall_time()
