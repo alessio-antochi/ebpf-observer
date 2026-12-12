@@ -24,6 +24,20 @@ struct {
 	__type(value, struct syscall_stats);
 } stats SEC(".maps");
 
+/* Counters per syscall number */
+struct {
+	__uint(type, BPF_MAP_TYPE_ARRAY);
+	__uint(max_entries, MAX_SYSCALLS);
+	__type(key, __u32);
+	__type(value, struct syscall_counters);
+} syscalls SEC(".maps");
+
+/* Slow syscalls, read by user space once per second */
+struct {
+	__uint(type, BPF_MAP_TYPE_RINGBUF);
+	__uint(max_entries, 4 * 1024 * 1024);
+} slow_syscalls SEC(".maps");
+
 static __always_inline bool is_target(__u64 pid_tgid)
 {
 	return (pid_tgid >> 32) == target_tgid;
@@ -49,6 +63,38 @@ static __always_inline __u32 duration_bucket(__u64 ns)
 		return 3;
 	// >=10ms
 	return 4;
+}
+
+static __always_inline void count_syscall(__u32 id, __u64 duration_ns,
+					  bool failed)
+{
+	struct syscall_counters *info = bpf_map_lookup_elem(&syscalls, &id);
+
+	if (!info)
+		return;
+
+	/* The map is shared by all CPUs, so the updates must be atomic. */
+	__sync_fetch_and_add(&info->count, 1);
+	__sync_fetch_and_add(&info->total_ns, duration_ns);
+	if (failed)
+		__sync_fetch_and_add(&info->errors, 1);
+}
+
+static __always_inline void report_slow_syscall(void *ctx, __u32 id, __u32 tid,
+						__u64 duration_ns)
+{
+	struct slow_syscall *slow;
+
+	slow = bpf_ringbuf_reserve(&slow_syscalls, sizeof(*slow), 0);
+	if (!slow)
+		return;
+
+	slow->duration_ns = duration_ns;
+	slow->id = id;
+	slow->tid = tid;
+	slow->stack_size = bpf_get_stack(ctx, slow->stack, sizeof(slow->stack),
+					 BPF_F_USER_STACK);
+	bpf_ringbuf_submit(slow, 0);
 }
 
 SEC("tracepoint/raw_syscalls/sys_enter")
@@ -105,6 +151,10 @@ int on_sys_exit(struct trace_event_raw_sys_exit *ctx)
 
 	duration_ns = bpf_ktime_get_ns() - *start_ns;
 	bpf_map_delete_elem(&syscall_start, &pid_tgid);
+
+	count_syscall(ctx->id, duration_ns, ctx->ret < 0);
+	if (duration_ns >= SLOW_SYSCALL_NS)
+		report_slow_syscall(ctx, ctx->id, (__u32)pid_tgid, duration_ns);
 
 	s = this_cpu_stats();
 	if (!s)

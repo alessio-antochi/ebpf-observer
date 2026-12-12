@@ -1,0 +1,5 @@
+# Bazel output links
+/bazel-*
+
+# Written by the io-intensive consumers
+updates.log
