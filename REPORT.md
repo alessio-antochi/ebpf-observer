@@ -79,10 +79,26 @@ The three io-intensive consumers run at the same speed, because the disk is the 
 
 ## Bonus: better syscall statistics
 
-We added two fields to the output of the observer:
+Each JSON line has two extra fields: `syscalls`, the totals per syscall, and `slowest`, the slowest individual calls with their stacks.
 
-* **`syscalls`**: number of calls, errors and total time for each type of syscall. The kernel counts them in an array indexed by the syscall number.
-* **`slowest`**: the 5 slowest calls of each second, with their stack trace. The kernel sends every call of at least 100us through a ring buffer, with the stack from `bpf_get_stack()`, and `main.c` keeps the slowest 5.
+**Per-syscall counters.** The kernel keeps a `BPF_MAP_TYPE_ARRAY` with 512 entries, indexed by syscall ID.
+Each entry stores the number of completed calls, the number of negative return values and the cumulative duration in nanoseconds.
+The map is shared by all CPUs, so the counters are updated atomically.
+Once per second, `main.c` reads the map and subtracts the previous sample.
+For each syscall completed in the interval it prints `count`, `errors` and `total_us`; IDs that are not in our name table appear as `syscall_<id>`.
+`total_us` is elapsed time and includes waiting, so it is not CPU time.
+
+**Slowest calls:**
+
+* At `sys_exit`, a call that lasted at least 100us becomes an event with its syscall ID, thread ID, duration and user-space stack: up to 8 addresses, from `bpf_get_stack()` with `BPF_F_USER_STACK`.
+* Events go through a 4 MiB `BPF_MAP_TYPE_RINGBUF`. `bpf_ringbuf_reserve()` allocates the event in the buffer, and `bpf_ringbuf_submit()` makes it visible to user space.
+* `main.c` drains the buffer once per sample. A callback inserts each event into an array of 5, sorted by descending duration. Once it is full, an event that is not slower than the fifth is discarded, so we never store or sort all the events.
+* `slowest` shows `syscall`, `tid`, `duration_us` and `stack` for up to 5 calls. These are individual calls, so the same syscall can appear several times. The array is reset after each sample.
+
+**Stack addresses.** The captured frames are virtual addresses.
+`main.c` looks them up in `/proc/PID/maps`, finds the executable or library that contains them and prints `file+0xoffset`, or the raw address if the lookup fails.
+This identifies only the module; `addr2line` can then give the function name.
+`/proc/PID/maps` is used only for this translation, and all the metrics come from eBPF.
 
 One second of the io-intensive `unix` consumer (`./run.sh io-intensive unix consumer`), showing only the slowest call:
 
@@ -105,11 +121,26 @@ The chart shows the same thing for all the io-intensive processes measured by th
 * The **consumers** spend almost all their syscall time in `fsync`, whatever the IPC mechanism.
 * The **producers** spend it waiting for the consumer: in `futex` for `shm`, and in `sendto` for `unix`, when the socket buffer is full.
 
-**Limits:** the stack has at most 8 addresses. If the process has already ended, they are printed as plain numbers, because we need `/proc/PID/maps` to translate them.
+**Trade-offs and limits:**
 
-## Bonus: plotting script
+* The 100us threshold avoids capturing a stack for every syscall. If no call reaches it, `slowest` is empty.
+* The ring buffer has a fixed size. If it fills up between two samples, new events are dropped, and we do not count them.
+* The sorted array uses constant memory and at most a few comparisons and shifts per event.
+* A stack can have fewer than 8 frames, or none if the capture fails. Deeper stacks lose the outermost callers.
+* Addresses cannot be translated after the process exits, so the last active sample usually contains raw ones.
 
-`tools/plot_results.py` reads the files in `results/` and draws the four charts in this report.
+All 18 result files have the new fields, but `syscalls` has data in only 11 of them (the processes not marked with `*` in the results table) and `slowest` in 7.
+
+## Bonus: plotting and automation
+
+`tools/plot_results.py` draws four charts from `results/`:
+
+* `ipc_syscall_comparison.png`: total syscalls per process (`*` means counted with `strace`).
+* `duration_histograms.png`: share of each duration bucket, for the processes captured by the observer.
+* `metrics_over_time.png`: syscalls per second of the cpu-intensive and io-intensive consumers.
+* `syscall_time.png`: total time per syscall for the io-intensive processes, from the `syscalls` field.
+
+`run-all.sh` runs the 18 combinations of workload, IPC mechanism and monitored role. It returns an error at the end if a run failed or a result file is empty. A non-empty file can still contain only zeros, if the process ended before the observer attached.
 
 ## Limitations
 
@@ -125,7 +156,7 @@ Make sure that everything from the Setup section of [README.md](README.md) is in
 ./run-all.sh
 ```
 
-The script builds the project, asks for the `sudo` password (needed to load eBPF programs), runs the 18 combinations with the observer, counts the short processes with `tools/strace-short.sh` and draws the charts. It takes about 5 minutes.
+The script builds the project, asks for the `sudo` password (needed to load eBPF programs), runs all the combinations, counts the short processes with `tools/strace-short.sh` and draws the charts. It takes about 5 minutes.
 
 The output is in `results/*.json`, `results/strace/` and `results/plots/`.
 
@@ -137,3 +168,13 @@ bazel build //...
 ```
 
 The scripts overwrite `results/`. The files used in this report are kept separately, in `report-results/`.
+
+## Use of LLMs
+
+* **Learning eBPF:** understanding tracepoints, BPF maps, helper functions, the verifier and the communication between kernel space and user space.
+* **Understanding the skeleton:** explaining the provided code, the example and the mandatory requirements.
+* **Implementation planning:** exploring implementation approaches and discussing suitable data structures for the bonuses.
+* **Debugging:** interpreting compilation errors and environment configuration problems.
+* **Data visualization and automation:** assistance in writing the Python scripts for the charts and the script that automates the experiments.
+* **Results interpretation:** discussing the behavior of the `fsync()` and `futex()` calls and the backpressure phenomenon.
+* **Documentation:** improving the clarity of the report and checking the technical wording.
